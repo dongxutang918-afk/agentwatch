@@ -319,7 +319,13 @@ def cmd_hook(event_name: str) -> None:
             "persona_theme": (config.get("persona", {}) or {}).get("theme", "off") if (config.get("persona", {}) or {}).get("enabled") else "off",
             "raw_event": raw or {},
         }
-        append_event(log_entry)
+        # Writing the log must never cost the user a notification: of the two,
+        # the push is the one that matters.
+        try:
+            append_event(log_entry)
+        except Exception as log_exc:
+            print(f"[AgentWatch] WARN: could not log event: {log_exc}",
+                  file=sys.stderr, flush=True)
 
         if notified and final_type != "info":
             dispatch(msg["title"], msg["body"], nc)
