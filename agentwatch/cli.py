@@ -114,6 +114,27 @@ def _emit_decision(payload: dict[str, Any]) -> None:
     print(json.dumps(payload, ensure_ascii=False), flush=True)
 
 
+# Only tools that can actually run or rewrite something are worth denying.
+# AskUserQuestion, Read and Grep carry nothing but text, so matching danger
+# keywords in their input blocks a question *about* rm -rf rather than an
+# rm -rf -- which is how this list came to exist.
+GUARDABLE_TOOLS = {"Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"}
+
+# The fields that say what a tool will *do*.  Everything else it carries is
+# data: "description" is model-written prose, and file content is text being
+# written, not run.  Judging those blocks a `ls -la` whose description
+# discusses a deletion, and an edit whose diff contains the word.  Content
+# that is dangerous once executed is caught then, as the Bash call that runs
+# it.
+OPERATIVE_FIELDS = ("command", "file_path", "path", "notebook_path")
+
+
+def _operative_text(parsed: dict[str, Any]) -> str:
+    """The part of a tool call that actually acts, as one string."""
+    tool_input = parsed.get("tool_input") or {}
+    return " ".join(str(tool_input.get(key, "")) for key in OPERATIVE_FIELDS)
+
+
 def _guard_reason(danger_info: dict[str, Any]) -> str:
     """Build the permissionDecisionReason fed back to Claude when guard denies.
 
@@ -210,7 +231,7 @@ def cmd_hook(event_name: str) -> None:
         if category == "pretooluse":
             raw_text = parsed.get("raw_text", "")
             tool_name = parsed.get("tool_name", "")
-            danger_info = evaluate_danger(tool_name, raw_text, risk_policy)
+            danger_info = evaluate_danger(tool_name, _operative_text(parsed), risk_policy)
             drift_info = evaluate_drift(raw_text, task_boundary)
 
             # ── Guard mode ──────────────────────────────────────────────
@@ -220,6 +241,7 @@ def cmd_hook(event_name: str) -> None:
             guard = get_guard_mode(config)
             guard_block = (
                 danger_info is not None
+                and tool_name in GUARDABLE_TOOLS
                 and guard.get("enabled", False)
                 and guard.get("action") == "deny"
                 and risk_at_least(danger_info.get("risk", "低"), guard.get("min_risk", "极高"))
