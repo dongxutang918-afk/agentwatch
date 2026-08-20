@@ -147,6 +147,17 @@ aw_hook_groups = {
             ]
         }
     ],
+    "SubagentStop": [
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "$PYTHON_BIN -m agentwatch.cli hook --event SubagentStop",
+                    "timeout": 15
+                }
+            ]
+        }
+    ],
     "PermissionRequest": [
         {
             "hooks": [

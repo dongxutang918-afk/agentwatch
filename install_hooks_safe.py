@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 SETTINGS = Path.home() / ".claude" / "settings.json"
-EVENTS = ["PreToolUse", "PostToolUse", "Notification", "Stop",
+EVENTS = ["PreToolUse", "PostToolUse", "Notification", "Stop", "SubagentStop",
           "PermissionRequest", "PermissionDenied"]
 
 
