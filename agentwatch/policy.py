@@ -69,8 +69,10 @@ def evaluate_danger(tool_name: str, raw_text: str, risk_policy: dict[str, Any]) 
         return None
 
     # Determine risk level.
+    # Compared against m.lower() below, so every needle must be lowercase --
+    # an uppercase one can never match and silently drops out of the set.
     critical_keywords = {"rm -rf", "sudo rm", "dd ", "mkfs", "git reset --hard", "git push --force",
-                         "DROP TABLE", "DELETE FROM", "TRUNCATE"}
+                         "drop table", "delete from", "truncate"}
     high_keywords = {"sudo", "git push", "git clean", "chmod", "chown", "killall",
                      ".env", ".ssh", "id_rsa", "id_ed25519", "token", "credentials", "private_key",
                      "secrets", ".pem", ".key"}
