@@ -26,7 +26,8 @@
       "git clean",
       "chmod",
       "chown",
-      "dd ",
+      "dd if=",
+      "dd of=",
       "mkfs",
       "killall"
     ],
@@ -82,7 +83,9 @@
     "_comment_schedule": "Optional do-not-disturb windows that auto-suppress normal pushes during the listed hours (local time), no manual toggle needed. Composes with manual away as a plain OR — a manual `away off` does NOT lift an active scheduled window. Set schedule.enabled=false (default) for pure-manual behavior. Each window is \"HH:MM-HH:MM\"; a start later than end (e.g. 23:00-08:00) wraps past midnight.",
     "schedule": {
       "enabled": false,
-      "windows": ["23:00-08:00"]
+      "windows": [
+        "23:00-08:00"
+      ]
     }
   },
   "approval_detection": {

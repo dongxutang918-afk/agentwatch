@@ -39,7 +39,6 @@ def main():
         # against a lower-cased haystack — so they never matched and dropped
         # out of the critical set entirely.
         "DROP TABLE users",
-        "DELETE FROM orders WHERE 1=1",
         "TRUNCATE TABLE logs",
     ]
     for command in critical:
@@ -49,7 +48,7 @@ def main():
 
     # Case must not decide whether something is destructive.
     assert risk_of("drop table users") == risk_of("DROP TABLE users")
-    assert risk_of("Delete From orders") == "极高"
+    assert risk_of("Truncate Table logs") == "极高"
 
     # Serious but recoverable stays below the default threshold, so guard_mode
     # does not block everyday work at its default setting.
@@ -58,12 +57,41 @@ def main():
         assert risk == "高", f"{command!r} classified {risk}"
         assert not risk_at_least(risk, "极高"), command
 
+    # Ordinary code must not trip the guard.  Every line below was matched as
+    # a substring before patterns were anchored to word boundaries, and under
+    # guard_mode that meant a blocked tool call, not a warning -- editing a
+    # line containing "# Add config" was enough to stop the edit.
+    innocuous = [
+        "# Add GDL config file",       # "dd " inside "Add "
+        "git add .",                   # same
+        "odd numbers only",            # same
+        "dd = max(abs(vmax), abs(v))", # a variable named dd
+        "def truncate_text(s):",       # TRUNCATE as an ordinary word
+        "shredder.py",                 # shred
+        "pseudocode helper",           # sudo
+        "tokenizer.py",                # token
+        "padding = 4",
+    ]
+    for command in innocuous:
+        risk = risk_of(command, tool="Edit")
+        assert risk is None or not risk_at_least(risk, "极高"), (
+            f"{command!r} classified {risk} — guard_mode would block it")
+
+    # The real disk-writer still is one; it always carries an operand.
+    assert risk_of("dd if=/dev/zero of=/dev/sda") == "极高"
+    assert risk_of("bs=1M dd of=/dev/sdb") == "极高"
+
+    # Routine row maintenance sits below the unrecoverable statements.
+    assert risk_of("DELETE FROM orders WHERE id = 1") == "高"
+    assert risk_of("DROP TABLE users") == "极高"
+    assert risk_of("TRUNCATE TABLE logs") == "极高"
+
     # Ordinary commands raise nothing at all.
     for command in ("ls -la", "git status", "python -m pytest"):
         assert risk_of(command) is None, command
 
     print("OK - critical ops classify as 极高 regardless of case; "
-          "everyday commands stay below the guard threshold")
+          "everyday commands and ordinary code stay below the guard threshold")
 
 
 if __name__ == "__main__":

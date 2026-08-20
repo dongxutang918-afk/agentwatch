@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,30 @@ from agentwatch.store import increment_failure_count, reset_failure_count, load_
 _DESTRUCTIVE_KW_PATTERNS = [
     re.compile(rf"\b{re.escape(kw)}\b") for kw in ("rm", "delete", "sudo", "chmod", "chown", "push", "reset")
 ]
+
+
+@lru_cache(maxsize=512)
+def _boundary_pattern(literal: str) -> re.Pattern[str]:
+    """Compile *literal* so it only matches as a whole word.
+
+    Bare substring matching is far too eager for the patterns in this file:
+    "dd " matches "Add " and "git add", "sudo" matches "pseudocode", "token"
+    matches "tokenizer", "shred" matches "shredder".  Under guard_mode those
+    are not warnings, they are blocked operations -- editing a line containing
+    "# Add config" was enough to stop the tool call.
+
+    Boundaries are only added on an edge that is actually a word character, so
+    patterns like ".env" and "git push --force" still match.
+    """
+    body = literal.strip()
+    left = r"\b" if body[:1].isalnum() or body[:1] == "_" else ""
+    right = r"\b" if body[-1:].isalnum() or body[-1:] == "_" else ""
+    return re.compile(left + re.escape(body) + right, re.IGNORECASE)
+
+
+def _contains(text: str, literal: str) -> bool:
+    """Whether *text* mentions *literal* as a whole word."""
+    return bool(literal.strip()) and bool(_boundary_pattern(literal).search(text))
 
 
 def evaluate_danger(tool_name: str, raw_text: str, risk_policy: dict[str, Any]) -> dict[str, Any] | None:
@@ -29,32 +54,33 @@ def evaluate_danger(tool_name: str, raw_text: str, risk_policy: dict[str, Any]) 
     deletion_markers = [
         "rm ", "rm -rf", "unlink", "delete", "trash", "shred",
         "git reset --hard", "git clean", "git push --force", "git push -f",
-        "DROP TABLE", "DELETE FROM", "TRUNCATE",
+        # "TRUNCATE" alone is an ordinary word in application code
+        # (truncate_text, file truncation); only the SQL statement is meant.
+        "DROP TABLE", "DELETE FROM", "TRUNCATE TABLE",
     ]
 
     text_lower = raw_text.lower()
     matched: list[str] = []
 
     for cmd in dangerous_commands:
-        if cmd.lower() in text_lower:
+        if _contains(raw_text, cmd):
             matched.append(cmd)
 
     for path in dangerous_paths:
-        if path.lower() in text_lower:
+        if _contains(raw_text, path):
             matched.append(path)
 
     for ext in dangerous_extensions:
-        if ext.lower() in text_lower:
+        if _contains(raw_text, ext):
             matched.append(ext)
 
     for protected in protected_paths:
-        if protected.lower() in text_lower:
+        if _contains(raw_text, protected):
             matched.append(protected)
 
     for dm in deletion_markers:
-        if dm.lower() in text_lower:
-            if dm not in matched:
-                matched.append(dm)
+        if _contains(raw_text, dm) and dm not in matched:
+            matched.append(dm)
 
     # Also check tool_name for write/destructive tools.
     destructive_tools = {"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"}
@@ -71,9 +97,16 @@ def evaluate_danger(tool_name: str, raw_text: str, risk_policy: dict[str, Any]) 
     # Determine risk level.
     # Compared against m.lower() below, so every needle must be lowercase --
     # an uppercase one can never match and silently drops out of the set.
-    critical_keywords = {"rm -rf", "sudo rm", "dd ", "mkfs", "git reset --hard", "git push --force",
-                         "drop table", "delete from", "truncate"}
-    high_keywords = {"sudo", "git push", "git clean", "chmod", "chown", "killall",
+    # Compared against m.lower() below, so every needle must be lowercase --
+    # an uppercase one can never match and silently drops out of the set.
+    # 极高 is reserved for the unrecoverable: DROP/TRUNCATE discard a table
+    # outright, while DELETE FROM is routine row maintenance and sits at 高.
+    # "dd" on its own is a perfectly ordinary identifier in application code;
+    # the disk-writing command always carries an operand.
+    critical_keywords = {"rm -rf", "sudo rm", "dd if=", "dd of=", "mkfs",
+                         "git reset --hard", "git push --force",
+                         "drop table", "truncate table"}
+    high_keywords = {"sudo", "git push", "git clean", "chmod", "chown", "killall", "delete from",
                      ".env", ".ssh", "id_rsa", "id_ed25519", "token", "credentials", "private_key",
                      "secrets", ".pem", ".key"}
 
