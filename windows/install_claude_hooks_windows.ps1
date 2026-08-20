@@ -35,9 +35,13 @@ if (Test-Path $SettingsFile) {
     }
 }
 
-# Ensure hooks property exists
-if (-not $settings.PSObject.Properties["hooks"]) {
-    $settings | Add-Member -MemberType NoteProperty -Name "hooks" -Value @{}
+# Normalise hooks into a real hashtable.  PowerShell 5.1 drops NoteProperties
+# added to a Hashtable when serialising, so keys must be set by index instead.
+$hooks = @{}
+if ($settings.PSObject.Properties["hooks"] -and $settings.hooks) {
+    foreach ($prop in $settings.hooks.PSObject.Properties) {
+        $hooks[$prop.Name] = $prop.Value
+    }
 }
 
 # Define agentwatch hooks in correct schema format.
@@ -87,6 +91,17 @@ $hookDefs = @{
             )
         }
     )
+    "SubagentStop" = @(
+        @{
+            hooks = @(
+                @{
+                    type = "command"
+                    command = "$HookCommandPrefix --event SubagentStop"
+                    timeout = 15
+                }
+            )
+        }
+    )
     "PermissionRequest" = @(
         @{
             hooks = @(
@@ -114,8 +129,7 @@ $hookDefs = @{
 $modified = @()
 foreach ($eventName in $hookDefs.Keys) {
     $existing = @()
-    try { $existing = $settings.hooks.$eventName } catch {}
-    if (-not $existing) { $existing = @() }
+    if ($hooks.ContainsKey($eventName) -and $hooks[$eventName]) { $existing = @($hooks[$eventName]) }
 
     # Clean out old agentwatch entries
     $cleaned = @()
@@ -134,13 +148,16 @@ foreach ($eventName in $hookDefs.Keys) {
         if (-not $hasAw) { $cleaned += $entry }
     }
 
-    $merged = $cleaned + $hookDefs[$eventName]
-    $settings.hooks | Add-Member -MemberType NoteProperty -Name $eventName -Value $merged -Force
+    $merged = @($cleaned) + $hookDefs[$eventName]
+    $hooks[$eventName] = $merged
     $modified += $eventName
 }
 
 # Write back
-$settings | ConvertTo-Json -Depth 10 | Set-Content $SettingsFile -Encoding UTF8
+$settings | Add-Member -MemberType NoteProperty -Name "hooks" -Value $hooks -Force
+$json = $settings | ConvertTo-Json -Depth 10
+# Set-Content -Encoding UTF8 emits a BOM on PS 5.1; write plain UTF-8 instead.
+[System.IO.File]::WriteAllText($SettingsFile, $json, (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host "[AgentWatch] Hooks installed for: $($modified -join ', ')"
 Write-Host "[AgentWatch] Settings written to: $SettingsFile"

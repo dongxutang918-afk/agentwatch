@@ -54,6 +54,7 @@ from agentwatch.store import (
     tail_logs,
     EVENTS_LOG,
     add_pending_action,
+    claim_turn_done,
     clear_pending_action_by_match,
     get_pending_action,
     mark_pending_notified,
@@ -280,6 +281,18 @@ def cmd_hook(event_name: str) -> None:
             if cleared:
                 print(f"[AgentWatch] Approval candidate cleared by PostToolUse: {cleared}", flush=True)
 
+        elif event_name == "SubagentStop":
+            # Claude Desktop runs the main session in agent mode, so a finished
+            # turn arrives as SubagentStop and Stop may never fire.  A real
+            # Task-tool subagent carries a non-empty agent_type; the main
+            # session's is "".
+            if (raw or {}).get("agent_type", ""):
+                final_type = "info"
+                source = "hook_subagent_stop_nested"
+            else:
+                final_type = "task_done"
+                source = "hook_subagent_stop"
+
         elif event_name == "PermissionRequest":
             final_type = "permission_required"
             source = "hook_permission_request"
@@ -304,6 +317,12 @@ def cmd_hook(event_name: str) -> None:
         # Decide whether to notify.
         notified = should_send_notification(final_type, npolicy) and not away_suppresses(final_type, config)
 
+        # One turn can raise both Stop and SubagentStop -- push only once.
+        if notified and final_type == "task_done":
+            if not claim_turn_done((raw or {}).get("prompt_id", "")):
+                notified = False
+                source += "_duplicate"
+
         # Build log entry.
         log_entry = {
             "timestamp": parsed.get("timestamp", timestamp_iso()),
@@ -325,7 +344,18 @@ def cmd_hook(event_name: str) -> None:
             dispatch(msg["title"], msg["body"], nc)
 
     except Exception as exc:
+        # Claude Code swallows hook stderr, so a crash here is otherwise
+        # invisible -- the hook simply stops notifying with no trace.
         print(f"[AgentWatch] ERROR in hook processing: {exc}", file=sys.stderr, flush=True)
+        try:
+            import traceback
+            from agentwatch.config import LOGS_DIR
+            LOGS_DIR.mkdir(parents=True, exist_ok=True)
+            with open(LOGS_DIR / "hook_errors.log", "a", encoding="utf-8") as fh:
+                fh.write(f"{timestamp_iso()} {event_name}: {exc}" + chr(10))
+                traceback.print_exc(file=fh)
+        except Exception:
+            pass
 
     raise SystemExit(0)
 
@@ -739,8 +769,10 @@ def _check_hooks_readonly() -> str:
         return "Not detected (unparseable settings)"
 
     hooks = settings.get("hooks", {}) or {}
+    expected = ["PreToolUse", "PostToolUse", "Notification", "Stop", "SubagentStop",
+                "PermissionRequest", "PermissionDenied"]
     found: list[str] = []
-    for event_name in ["PreToolUse", "PostToolUse", "Notification", "Stop", "PermissionRequest", "PermissionDenied"]:
+    for event_name in expected:
         groups = hooks.get(event_name, [])
         for g in groups:
             inner = g.get("hooks", []) if isinstance(g, dict) else []
@@ -752,12 +784,11 @@ def _check_hooks_readonly() -> str:
                 continue
             break
 
-    if len(found) >= 6:
+    missing = [e for e in expected if e not in found]
+    if not missing:
         return "Installed"
-    if len(found) >= 4:
-        return f"Partial (missing PermissionRequest)"
     if found:
-        return f"Partial ({len(found)}/6)"
+        return f"Partial ({len(found)}/{len(expected)}, missing: {', '.join(missing)})"
     return "Not installed"
 
 
@@ -820,10 +851,6 @@ def cmd_doctor() -> int:
     hook_status = _check_hooks_readonly()
     if hook_status == "Installed":
         print(f"  Claude hooks:{_ansi('green')}Installed{_ansi('reset')}")
-    elif "missing PermissionRequest" in hook_status:
-        print(f"  Claude hooks:{_ansi('yellow')}Missing PermissionRequest{_ansi('reset')}")
-        print(f"               Run install script again to add PermissionRequest/PermissionDenied hooks.")
-        issues += 1
     elif hook_status.startswith("Partial"):
         print(f"  Claude hooks:{_ansi('yellow')}{hook_status}{_ansi('reset')}")
         issues += 1
@@ -1343,7 +1370,7 @@ def build_parser() -> argparse.ArgumentParser:
     persona_sub.add_parser("off", help="Disable persona (use default messages)")
 
     p_set = persona_sub.add_parser("set", help="Set persona theme")
-    p_set.add_argument("theme", choices=["boss", "heir_male", "heir_female", "emperor", "palace"])
+    p_set.add_argument("theme", choices=valid_themes())
 
     p_test = persona_sub.add_parser("test", help="Preview persona text without pushing")
     p_test.add_argument("event", choices=["permission", "done", "danger", "drift", "failure"])
@@ -1357,7 +1384,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # hook
     p_hook = sub.add_parser("hook", help="Claude Code hook entry point (called by hooks)")
-    p_hook.add_argument("--event", required=True, choices=["PreToolUse", "PostToolUse", "Notification", "Stop", "PermissionRequest", "PermissionDenied"])
+    p_hook.add_argument("--event", required=True, choices=["PreToolUse", "PostToolUse", "Notification", "Stop", "SubagentStop", "PermissionRequest", "PermissionDenied"])
 
     # task
     p_task = sub.add_parser("task", help="Manage task boundaries")

@@ -84,6 +84,30 @@ def save_state(state: dict[str, Any]) -> None:
         json.dump(state, fh, ensure_ascii=False, indent=2)
 
 
+def claim_turn_done(prompt_id: str) -> bool:
+    """Claim the 'turn finished' notification for *prompt_id*.
+
+    Claude Desktop runs the main session in agent mode, so one finished turn
+    can raise both Stop and SubagentStop.  Both are wired up so a notification
+    never depends on which one arrives, and this claim keeps the user from
+    getting two pushes for the same turn.  True for the first caller only.
+
+    An empty prompt_id (manual invocation, older Claude Code) always wins --
+    dropping those would silently lose real notifications.
+    """
+    if not prompt_id:
+        return True
+    state = load_state()
+    seen = state.get("notified_prompt_ids", [])
+    if prompt_id in seen:
+        return False
+    # ponytail: last 50 covers any overlapping hooks; bump if turns ever fan
+    # out wider than that.
+    state["notified_prompt_ids"] = (seen + [prompt_id])[-50:]
+    save_state(state)
+    return True
+
+
 def increment_failure_count() -> int:
     """Increment consecutive failure counter; return the new count."""
     state = load_state()
